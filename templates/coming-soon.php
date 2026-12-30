@@ -119,7 +119,7 @@ $has_overlay = ($background_overlay_opacity > 0 || $background_blur > 0) && !emp
     </div>
 
     <footer class="mudrava-coming-soon-credit">
-        <a href="https://mudrava.com" target="_blank" rel="noopener">Coming Soon by Mudrava</a>
+        <a href="https://mudrava.com/em/" target="_blank" rel="noopener">Coming Soon by Mudrava</a>
     </footer>
 
     <?php wp_footer(); ?>

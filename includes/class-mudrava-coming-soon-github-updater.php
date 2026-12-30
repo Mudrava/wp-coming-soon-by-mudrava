@@ -182,7 +182,7 @@ class Mudrava_Coming_Soon_GitHub_Updater
             'name'            => 'Coming Soon by Mudrava',
             'slug'            => $this->slug,
             'version'         => $remote_version,
-            'author'          => '<a href="https://mudrava.com">Mudrava</a>',
+            'author'          => '<a href="https://mudrava.com/em/">Mudrava</a>',
             'homepage'        => "https://github.com/{$this->repo}",
             'requires'        => '6.2',
             'tested'          => '',
