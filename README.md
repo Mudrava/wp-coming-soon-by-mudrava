@@ -47,6 +47,8 @@ Insert the **Countdown Timer** block in the block editor:
 - Customize labels for each unit
 - Set an expired message
 
+**Timezone handling:** the target date is stored as a UTC ISO 8601 timestamp (with a `Z` designator). The block editor shows and accepts it in your browser's local time, then converts to UTC on save, so the countdown fires at the correct instant regardless of the visitor's or the server's timezone.
+
 ### Background
 
 In **Coming Soon → Advanced → Background**:
@@ -61,9 +63,13 @@ In **Coming Soon → Advanced → Background**:
 
 In **Coming Soon → Access**:
 
-- **Bypass Roles**: Choose which logged-in user roles can see the live site
-- **IP Whitelist**: Add IP addresses or CIDR ranges that bypass the Coming Soon page
+- **Bypass Roles**: Choose which logged-in user roles can see the live site (the `administrator` role is always included to prevent lockout)
+- **IP Whitelist**: Add IP addresses or CIDR ranges (IPv4 and IPv6) that bypass the Coming Soon page
 - **Preview Link**: Share a tokenized URL for external review
+
+**Client IP and proxies (important):** by default the plugin reads the client IP from `REMOTE_ADDR` only. The `X-Forwarded-For`, `X-Real-IP`, and `CF-Connecting-IP` headers are attacker-controlled on a directly-exposed server, so trusting them would let any visitor spoof a whitelisted IP. If (and only if) your site sits behind a trusted reverse proxy or CDN that overwrites those headers (for example Cloudflare), enable **Trust proxy headers** (or the `mudrava_coming_soon_trust_proxy_headers` filter) so the whitelist sees the real client IP. Leave it off otherwise.
+
+**Preview link trade-off:** the preview token travels in the URL query string, so it can appear in server access logs, browser history, and `Referer` headers. This is a deliberate, industry-standard trade-off for shareable preview links; treat the token as a secret and regenerate it (the **Regenerate** button mints a new server-side token) if it leaks.
 
 ### Launch Date
 
@@ -71,22 +77,30 @@ In **Coming Soon → General → Launch Date**:
 
 - Toggle "Use Launch Date" on/off
 - When enabled, set a date and Coming Soon mode auto-deactivates after it passes
+- The date is stored in UTC (like the countdown target) and interpreted consistently regardless of the server's timezone. If "Use Launch Date" is on but the date is empty, the mode stays on indefinitely.
 
 ## Developer Reference
 
 ### Filters
 
 ```php
-// Override the access decision
+// Override the access decision (return false to always hide the Coming Soon
+// page, true to force it, regardless of the built-in checks).
 add_filter('mudrava_coming_soon_access', function (bool $show, array $settings): bool {
     // Custom logic here
     return $show;
 }, 10, 2);
 
-// Override the template file
+// Override the template file used to render the Coming Soon page.
 add_filter('mudrava_coming_soon_template', function (string $template, array $vars): string {
     return $template;
 }, 10, 2);
+
+// Trust X-Forwarded-For / X-Real-IP / CF-Connecting-IP when determining the
+// client IP for the whitelist. Enable ONLY behind a trusted proxy/CDN that
+// overwrites those headers; on a directly-exposed server it allows IP-spoof
+// bypass. Equivalent to the "Trust proxy headers" setting.
+add_filter('mudrava_coming_soon_trust_proxy_headers', '__return_true');
 ```
 
 ### Theme Template Override
@@ -109,13 +123,16 @@ The template uses these CSS custom properties:
 | `--mcs-bg-position`   | Background position      |
 | `--mcs-overlay`       | Overlay rgba value       |
 | `--mcs-bg-blur`       | Backdrop blur amount     |
+| `--mcs-text-color`    | Foreground color, auto-computed for contrast against the background (dark text on light backgrounds, light on dark) |
+| `--mcs-text-rgb`      | Same foreground color as an `r, g, b` triplet, for rgba() usage in overrides |
 
 ## Development
 
 ### Prerequisites
 
-- Node.js 18+
+- Node.js 20+ (22 LTS recommended)
 - npm 9+
+- Docker (for the integration/E2E test stand)
 
 ### Setup
 
@@ -129,11 +146,45 @@ npm install
 npm run build
 ```
 
+The compiled assets live in `build/` and are committed. After changing anything
+under `src/`, run `npm run build` and commit the result so `build/` stays in
+sync.
+
 ### Watch (development)
 
 ```bash
 npm start
 ```
+
+### Tests
+
+Three independent layers:
+
+**JS unit tests** (shared countdown/retry helpers):
+
+```bash
+CI=true npx wp-scripts test-unit-js --watchAll=false
+```
+
+**PHP integration tests** (real WordPress test suite + database in Docker):
+
+```bash
+cd docker
+./test.sh              # or: ./test.sh --filter SettingsTest
+```
+
+**E2E tests** (Playwright against a live Docker stand):
+
+```bash
+cd docker && ./up.sh   # db + installer + wordpress on http://localhost:8080
+CI=true npx playwright test
+cd docker && ./down.sh
+```
+
+The stand runs WordPress 6.7.2 / PHP 8.3 with the plugin activated (admin
+login `admin` / `password`). `mod_remoteip` is disabled in the stand so the
+client IP is the real connection IP, which keeps the proxy-trust (SEC-02)
+tests meaningful.
 
 ## Changelog
 

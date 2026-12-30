@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# The three layers are independent: PHP (lint + integration), JS (unit + build),
+# and E2E (Playwright against the Docker stand). Each runs on its own runner.
+
+jobs:
+  php:
+    name: PHP lint + PHPUnit (WP test suite)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+
+      - name: PHP syntax lint
+        run: |
+          fail=0
+          # Globs avoid hard-coding the plugin filename; every PHP source must
+          # pass php -l with no syntax errors.
+          for f in wp-coming-soon-by-*.php uninstall.php includes/*.php templates/*.php tests/php/*.php; do
+            if ! out=$(php -l "$f" 2>&1); then
+              echo "$out"
+              fail=1
+            fi
+          done
+          exit "$fail"
+
+      - name: PHPUnit integration suite
+        # Builds the WP test runner image (downloads core + test library) and
+        # runs the suite against the wordpress_test database in Docker.
+        run: |
+          cd docker
+          ./test.sh
+
+  js:
+    name: JS unit tests + build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: JS unit tests
+        run: CI=true npx wp-scripts test-unit-js --watchAll=false
+
+      - name: Build (verify it compiles)
+        run: npm run build
+
+      - name: Build drift check (advisory)
+        # build/ is committed. If a rebuild differs from what is committed, the
+        # source and build are out of sync. Reported as a warning so a tooling
+        # version difference cannot fail the build; rebuild + commit locally.
+        run: |
+          if ! git diff --quiet -- build/; then
+            echo "::warning::build/ differs from a fresh build. Run 'npm run build' and commit the result."
+            git diff --stat -- build/ || true
+          else
+            echo "build/ is in sync with src/."
+          fi
+
+  e2e:
+    name: E2E (Playwright vs Docker stand)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start the Docker stand (db + installer + wordpress)
+        run: |
+          cd docker
+          ./up.sh
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Run E2E tests
+        env:
+          E2E_BASE_URL: http://localhost:8080
+          CI: true
+        run: npx playwright test
+
+      - name: Tear down the stand
+        if: always()
+        run: |
+          cd docker
+          ./down.sh || true

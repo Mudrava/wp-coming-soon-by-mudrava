@@ -2,3 +2,14 @@ node_modules/
 *.log
 .DS_Store
 Thumbs.db
+
+# Build/test artifacts (shared, committed so every clone ignores them).
+# NOTE: the audit/ directory is deliberately NOT listed here; it stays out of
+# version control via .git/info/exclude (local-only), per project policy.
+/vendor/
+/coverage/
+/test-results/
+/playwright-report/
+/playwright/.cache/
+.phpunit.result.cache
+/tests/e2e/.auth/
