@@ -74,6 +74,13 @@ class Mudrava_Coming_Soon_Frontend
             return;
         }
 
+        /*
+         * Bind the global $post to the Coming Soon page so the_content
+         * filters and shortcodes that rely on get_the_ID()/the global post
+         * resolve correctly. We exit right after rendering, so there is no
+         * leakage into other queries.
+         */
+        global $post;
         $post = get_post($page_id);
 
         if (!$post || 'publish' !== $post->post_status) {
@@ -88,16 +95,18 @@ class Mudrava_Coming_Soon_Frontend
         header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
         header('Pragma: no-cache');
         header('X-Robots-Tag: noindex');
+        header('X-Frame-Options: SAMEORIGIN');
 
         /* Render block content through the standard WordPress pipeline. */
         $content = apply_filters('the_content', $post->post_content);
 
         /* Prepare template variables. */
+        $background_color = sanitize_hex_color($settings['background_color'] ?? '#0f172a') ?: '#0f172a';
         $template_vars = [
             'page_title'                 => esc_html($settings['page_title'] ?? 'Coming Soon'),
             'meta_description'           => esc_attr($settings['meta_description'] ?? ''),
             'content'                    => $content,
-            'background_color'           => sanitize_hex_color($settings['background_color'] ?? '#0f172a') ?: '#0f172a',
+            'background_color'           => $background_color,
             'background_image'           => esc_url($settings['background_image'] ?? ''),
             'background_blur'            => (int) ($settings['background_blur'] ?? 0),
             'background_overlay_color'   => sanitize_hex_color($settings['background_overlay_color'] ?? '#000000') ?: '#000000',
@@ -106,10 +115,45 @@ class Mudrava_Coming_Soon_Frontend
             'background_position'        => sanitize_text_field($settings['background_position'] ?? 'center center'),
             'custom_css'                 => wp_strip_all_tags($settings['custom_css'] ?? ''),
             'social_links'               => $settings['social_links'] ?? [],
+            'text_color'                 => $this->get_contrast_text_color($background_color),
         ];
 
         $this->render_template($template_vars);
         exit;
+    }
+
+    /**
+     * Choose a readable text color (#ffffff or #111827) for a given background.
+     *
+     * Uses the sRGB relative-luminance formula so a light user-chosen
+     * background gets dark text (and vice versa) instead of invisible white-
+     * on-white.
+     *
+     * @since 1.1.0
+     *
+     * @param string $background_hex Background color (3 or 6 digit hex).
+     * @return string '#ffffff' or '#111827'.
+     */
+    private function get_contrast_text_color(string $background_hex): string
+    {
+        $hex = ltrim($background_hex, '#');
+
+        if (3 === strlen($hex)) {
+            $hex = $hex[0] . $hex[0] . $hex[1] . $hex[1] . $hex[2] . $hex[2];
+        }
+
+        if (6 !== strlen($hex) || false === ctype_xdigit($hex)) {
+            return '#ffffff';
+        }
+
+        $r = hexdec(substr($hex, 0, 2)) / 255;
+        $g = hexdec(substr($hex, 2, 2)) / 255;
+        $b = hexdec(substr($hex, 4, 2)) / 255;
+
+        /* Perceived luminance (simple sRGB weighting). */
+        $luminance = (0.2126 * $r) + (0.7152 * $g) + (0.0722 * $b);
+
+        return $luminance > 0.55 ? '#111827' : '#ffffff';
     }
 
     /**
@@ -142,6 +186,7 @@ class Mudrava_Coming_Soon_Frontend
             ['wp-block-library'],
             $frontend_deps['version']
         );
+        wp_style_add_data('mudrava-coming-soon-frontend', 'rtl', 'replace');
 
         /* Theme override path: {theme}/mudrava-coming-soon/coming-soon.php */
         $template = locate_template('mudrava-coming-soon/coming-soon.php');

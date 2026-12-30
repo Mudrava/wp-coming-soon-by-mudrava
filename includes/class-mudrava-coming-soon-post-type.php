@@ -71,6 +71,20 @@ class Mudrava_Coming_Soon_Post_Type
      */
     public function ensure_page_exists(): void
     {
+        /*
+         * Performance (PERF-01): this hook runs on every `init`. On frontend
+         * requests while Coming Soon is disabled the page is not needed, so
+         * skip the get_post() lookup entirely. Admin context always ensures
+         * the page (so the editor link works); frontend self-heals only when
+         * the mode is actually enabled.
+         */
+        if (!is_admin()) {
+            $settings = Mudrava_Coming_Soon_Settings::get_instance()->get_all();
+            if (empty($settings['enabled'])) {
+                return;
+            }
+        }
+
         $page_id = self::get_page_id();
 
         if ($page_id > 0) {
@@ -127,7 +141,9 @@ class Mudrava_Coming_Soon_Post_Type
      */
     private function get_default_content(): string
     {
-        $target_date = gmdate('Y-m-d\TH:i:s', time() + (30 * DAY_IN_SECONDS));
+        /* ISO 8601 UTC with explicit Z so the frontend countdown parses it as
+         * an absolute instant, not the viewer's local wall-clock time. */
+        $target_date = gmdate('Y-m-d\TH:i:s\Z', time() + (30 * DAY_IN_SECONDS));
 
         return <<<BLOCKS
 <!-- wp:spacer {"height":"60px"} -->

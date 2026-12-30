@@ -3,7 +3,7 @@
  * Plugin Name:       Coming Soon by Mudrava
  * Plugin URI:        https://github.com/Mudrava/wp-coming-soon-by-mudrava
  * Description:       Lightweight Coming Soon & Maintenance Mode page with a Gutenberg countdown block, REST-based settings, and GitHub auto-updates.
- * Version:           1.0.0
+ * Version:           1.1.0
  * Requires at least: 6.2
  * Requires PHP:      8.0
  * Author:            Mudrava
@@ -28,7 +28,7 @@ if (!defined('ABSPATH')) {
  *
  * @var string
  */
-define('MUDRAVA_COMING_SOON_VERSION', '1.0.0');
+define('MUDRAVA_COMING_SOON_VERSION', '1.1.0');
 
 /**
  * Absolute path to the plugin directory (with trailing slash).

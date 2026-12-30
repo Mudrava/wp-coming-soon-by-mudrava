@@ -5,8 +5,12 @@
  * controls for configuring the target date, visible units, labels, and
  * the expired message.
  *
+ * Time math and ISO<->local conversions are shared with the frontend view
+ * script via src/shared/countdown-utils so editor preview and live countdown
+ * never diverge.
+ *
  * @package Mudrava\ComingSoon
- * @since   1.0.0
+ * @since 1.0.0
  */
 
 import { __ } from '@wordpress/i18n';
@@ -16,38 +20,13 @@ import {
     ToggleControl,
     TextControl,
 } from '@wordpress/components';
-import { useState, useEffect, useCallback } from '@wordpress/element';
-
-/**
- * Calculate remaining time until the target date.
- *
- * @param {string} targetDate ISO date string.
- * @return {object|null} Remaining days, hours, minutes, seconds or null if expired.
- */
-function getTimeRemaining(targetDate) {
-    if (!targetDate) return null;
-
-    const total = new Date(targetDate).getTime() - Date.now();
-
-    if (total <= 0) return null;
-
-    return {
-        days: Math.floor(total / (1000 * 60 * 60 * 24)),
-        hours: Math.floor((total / (1000 * 60 * 60)) % 24),
-        minutes: Math.floor((total / (1000 * 60)) % 60),
-        seconds: Math.floor((total / 1000) % 60),
-    };
-}
-
-/**
- * Pad a number with a leading zero.
- *
- * @param {number} n Number to pad.
- * @return {string}
- */
-function padZero(n) {
-    return String(n).padStart(2, '0');
-}
+import { useState, useEffect } from '@wordpress/element';
+import {
+    getTimeRemaining,
+    padZero,
+    isoToLocalValue,
+    localValueToIso,
+} from '../../shared/countdown-utils';
 
 export default function Edit({ attributes, setAttributes }) {
     const {
@@ -66,8 +45,18 @@ export default function Edit({ attributes, setAttributes }) {
     const [remaining, setRemaining] = useState(() => getTimeRemaining(targetDate));
 
     useEffect(() => {
+        if (!targetDate) {
+            return undefined;
+        }
+
         const timer = setInterval(() => {
-            setRemaining(getTimeRemaining(targetDate));
+            const next = getTimeRemaining(targetDate);
+            setRemaining(next);
+
+            /* Stop ticking once the countdown has expired. */
+            if (!next) {
+                clearInterval(timer);
+            }
         }, 1000);
 
         return () => clearInterval(timer);
@@ -75,7 +64,7 @@ export default function Edit({ attributes, setAttributes }) {
 
     const blockProps = useBlockProps();
 
-    const isExpired = targetDate && !remaining;
+    const isExpired = Boolean(targetDate) && !remaining;
 
     return (
         <>
@@ -91,10 +80,9 @@ export default function Edit({ attributes, setAttributes }) {
                         <input
                             id="mcs-countdown-target"
                             type="datetime-local"
-                            value={targetDate ? targetDate.slice(0, 16) : ''}
+                            value={isoToLocalValue(targetDate)}
                             onChange={(e) => {
-                                const val = e.target.value;
-                                setAttributes({ targetDate: val ? new Date(val).toISOString() : '' });
+                                setAttributes({ targetDate: localValueToIso(e.target.value) });
                             }}
                             style={{ width: '100%', maxWidth: '280px' }}
                         />
@@ -167,7 +155,11 @@ export default function Edit({ attributes, setAttributes }) {
                 )}
 
                 {remaining && (
-                    <div className="wp-block-mudrava-countdown__grid">
+                    <div
+                        className="wp-block-mudrava-countdown__grid"
+                        role="timer"
+                        aria-live="off"
+                    >
                         {showDays && (
                             <div className="wp-block-mudrava-countdown__unit">
                                 <span className="wp-block-mudrava-countdown__number">

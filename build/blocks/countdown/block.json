@@ -2,11 +2,16 @@
   "$schema": "https://schemas.wp.org/trunk/block.json",
   "apiVersion": 3,
   "name": "mudrava/countdown",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "title": "Countdown Timer",
   "category": "widgets",
   "icon": "clock",
   "description": "Display a countdown timer to your launch date.",
+  "example": {
+    "attributes": {
+      "targetDate": "2030-01-01T00:00:00Z"
+    }
+  },
   "textdomain": "wp-coming-soon-by-mudrava",
   "attributes": {
     "targetDate": {

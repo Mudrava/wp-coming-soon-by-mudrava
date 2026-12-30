@@ -100,6 +100,7 @@ class Mudrava_Coming_Soon_Admin
             ['wp-components'],
             $asset['version']
         );
+        wp_style_add_data('mudrava-coming-soon-settings', 'rtl', 'replace');
 
         wp_enqueue_script(
             'mudrava-coming-soon-settings',
@@ -108,12 +109,14 @@ class Mudrava_Coming_Soon_Admin
             $asset['version'],
             true
         );
+        wp_set_script_translations(
+            'mudrava-coming-soon-settings',
+            'wp-coming-soon-by-mudrava',
+            MUDRAVA_COMING_SOON_PATH . 'languages'
+        );
 
         /* Load the WordPress media frame for background image selection. */
         wp_enqueue_media();
-
-        /* Editor styles for block preview (if any). */
-        wp_enqueue_style('wp-edit-blocks');
 
         $page_id  = Mudrava_Coming_Soon_Post_Type::get_page_id();
         $settings = Mudrava_Coming_Soon_Settings::get_instance()->get_all();
@@ -230,10 +233,11 @@ class Mudrava_Coming_Soon_Admin
     }
 
     /**
-     * Get the edit URL for the Coming Soon page, handling trashed/missing states.
+     * Get the edit URL for the Coming Soon page.
      *
-     * If the page is trashed, it will be restored automatically.
-     * If the page does not exist, returns empty string (boot will recreate it on next load).
+     * Pure read path: returns '' when the page is missing. Trash restoration
+     * and re-creation are handled by ensure_page_exists() on init, so this
+     * method performs no writes (a GET request must not mutate posts).
      *
      * @since 1.0.0
      *
@@ -250,15 +254,6 @@ class Mudrava_Coming_Soon_Admin
 
         if (!$post) {
             return '';
-        }
-
-        /* Auto-restore trashed pages so the edit link always works. */
-        if ('trash' === $post->post_status) {
-            wp_untrash_post($page_id);
-            wp_update_post([
-                'ID'          => $page_id,
-                'post_status' => 'publish',
-            ]);
         }
 
         return admin_url('post.php?post=' . $page_id . '&action=edit');

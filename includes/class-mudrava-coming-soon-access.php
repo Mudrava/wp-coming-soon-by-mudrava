@@ -133,20 +133,30 @@ class Mudrava_Coming_Soon_Access
         /* wp-login.php and wp-register.php. */
         $script = $_SERVER['SCRIPT_NAME'] ?? '';
         if (
-            str_contains($script, 'wp-login.php')
-            || str_contains($script, 'wp-register.php')
-            || str_contains($script, 'wp-signup.php')
+            is_string($script) && (
+                str_contains($script, 'wp-login.php')
+                || str_contains($script, 'wp-register.php')
+                || str_contains($script, 'wp-signup.php')
+            )
         ) {
             return true;
         }
 
-        /* Robots.txt and favicon (commonly requested by browsers/crawlers). */
+        /* Robots.txt and favicon.ico. Match the EXACT path (root or
+         * subdirectory) rather than a substring, so a content page whose slug
+         * merely contains "robots.txt" (e.g. /robots.txt-guide/) is NOT
+         * mistaken for a system request and does not bypass Coming Soon. */
         $request_uri = $_SERVER['REQUEST_URI'] ?? '';
-        if (
-            str_contains($request_uri, '/robots.txt')
-            || str_contains($request_uri, '/favicon.ico')
-        ) {
-            return true;
+        if (is_string($request_uri) && $request_uri !== '') {
+            $path = wp_parse_url($request_uri, PHP_URL_PATH);
+            if (is_string($path) && $path !== '') {
+                $home_path = untrailingslashit((string) wp_parse_url(home_url(), PHP_URL_PATH));
+                foreach (['robots.txt', 'favicon.ico'] as $base) {
+                    if ($path === $home_path . '/' . $base || $path === '/' . $base) {
+                        return true;
+                    }
+                }
+            }
         }
 
         return false;
@@ -168,7 +178,13 @@ class Mudrava_Coming_Soon_Access
 
         $token = $_GET['mudrava_preview'] ?? '';
 
-        return !empty($token) && hash_equals($expected_token, sanitize_text_field($token));
+        /* Guard against array input (?mudrava_preview[]=x): hash_equals and
+         * sanitize_text_field both require a string. */
+        if (!is_string($token) || $token === '') {
+            return false;
+        }
+
+        return hash_equals($expected_token, sanitize_text_field($token));
     }
 
     /**
@@ -214,7 +230,13 @@ class Mudrava_Coming_Soon_Access
 
         $cookie = $_COOKIE[self::PREVIEW_COOKIE] ?? '';
 
-        return !empty($cookie) && hash_equals(hash('sha256', $token), $cookie);
+        /* Guard against array input (Cookie: mudrava_cs_preview[]=x), which
+         * would otherwise reach hash_equals() and fatal with a TypeError. */
+        if (!is_string($cookie) || $cookie === '') {
+            return false;
+        }
+
+        return hash_equals(hash('sha256', $token), $cookie);
     }
 
     /**
@@ -279,71 +301,174 @@ class Mudrava_Coming_Soon_Access
     /**
      * Get the client's IP address.
      *
-     * Checks common proxy headers first, then falls back to REMOTE_ADDR.
+     * Security model: on a server that is NOT behind a trusted reverse
+     * proxy/CDN, the X-Forwarded-For / X-Real-IP / CF-Connecting-IP headers
+     * are attacker-controlled and would allow IP-whitelist bypass. Therefore
+     * REMOTE_ADDR is used by default. Client-supplied forwarding headers are
+     * only trusted when the site operator explicitly opts in via the
+     * `trust_proxy_headers` setting or the
+     * `mudrava_coming_soon_trust_proxy_headers` filter (for sites genuinely
+     * behind Cloudflare or a self-owned reverse proxy).
      *
      * @since 1.0.0
      *
-     * @return string Client IP address.
+     * @return string Client IP address, or '' if none could be determined.
      */
     private function get_client_ip(): string
     {
-        $headers = [
-            'HTTP_CF_CONNECTING_IP',
-            'HTTP_X_FORWARDED_FOR',
-            'HTTP_X_REAL_IP',
-            'REMOTE_ADDR',
-        ];
+        $remote_addr = isset($_SERVER['REMOTE_ADDR']) && is_string($_SERVER['REMOTE_ADDR'])
+            ? trim($_SERVER['REMOTE_ADDR'])
+            : '';
 
-        foreach ($headers as $header) {
-            $value = $_SERVER[$header] ?? '';
+        $remote_valid = ($remote_addr !== '' && filter_var($remote_addr, FILTER_VALIDATE_IP) !== false);
 
-            if (empty($value)) {
-                continue;
-            }
+        $trust_proxy = $this->should_trust_proxy_headers();
 
-            /* X-Forwarded-For may contain a comma-separated list. */
-            if (str_contains($value, ',')) {
-                $value = trim(explode(',', $value)[0]);
-            }
+        if ($trust_proxy) {
+            $headers = [
+                'HTTP_CF_CONNECTING_IP',
+                'HTTP_X_FORWARDED_FOR',
+                'HTTP_X_REAL_IP',
+            ];
 
-            if (filter_var($value, FILTER_VALIDATE_IP)) {
-                return $value;
+            foreach ($headers as $header) {
+                $value = $_SERVER[$header] ?? '';
+
+                if (!is_string($value) || $value === '') {
+                    continue;
+                }
+
+                /* X-Forwarded-For may contain a comma-separated list; the
+                 * leftmost entry is the original client. */
+                if (str_contains($value, ',')) {
+                    $value = trim(explode(',', $value)[0]);
+                }
+
+                $value = trim($value);
+
+                if ($value !== '' && filter_var($value, FILTER_VALIDATE_IP) !== false) {
+                    return $value;
+                }
             }
         }
 
-        return '';
+        return $remote_valid ? $remote_addr : '';
+    }
+
+    /**
+     * Whether client-supplied proxy/CDN headers should be trusted for the
+     * client IP. Off by default (see get_client_ip security model).
+     *
+     * @since 1.1.0
+     *
+     * @return bool
+     */
+    private function should_trust_proxy_headers(): bool
+    {
+        /**
+         * Filters whether to trust X-Forwarded-For / CF-Connecting-IP /
+         * X-Real-IP headers when determining the client IP.
+         *
+         * Enable ONLY when the site is behind a trusted reverse proxy or CDN
+         * (e.g. Cloudflare) that sets/overwrites these headers. Enabling it on
+         * a directly-exposed server allows IP-whitelist bypass.
+         *
+         * @since 1.1.0
+         *
+         * @param bool $trust Default false.
+         */
+        $trust = (bool) apply_filters('mudrava_coming_soon_trust_proxy_headers', false);
+
+        if ($trust) {
+            return true;
+        }
+
+        $settings = Mudrava_Coming_Soon_Settings::get_instance()->get_all();
+
+        return !empty($settings['trust_proxy_headers']);
     }
 
     /**
      * Check if an IP address falls within a CIDR range.
      *
+     * Supports both IPv4 and IPv6. Uses inet_pton so the comparison is
+     * family-safe and avoids the 32/64-bit integer shift pitfalls of the
+     * previous ip2long implementation (which fataled on mask > 32).
+     *
      * @since 1.0.0
      *
-     * @param string $ip   IP address.
-     * @param string $cidr CIDR range (e.g. "192.168.1.0/24").
-     * @return bool
+     * @param string $ip   Client IP address.
+     * @param string $cidr CIDR range (e.g. "192.168.1.0/24", "2001:db8::/32").
+     * @return bool True if $ip is within $cidr.
      */
     private function ip_in_cidr(string $ip, string $cidr): bool
     {
-        [$subnet, $mask] = explode('/', $cidr, 2);
-
-        $mask = (int) $mask;
-
-        /* IPv4. */
-        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-            $ip_long     = ip2long($ip);
-            $subnet_long = ip2long($subnet);
-
-            if (false === $ip_long || false === $subnet_long) {
-                return false;
-            }
-
-            $mask_long = -1 << (32 - $mask);
-
-            return ($ip_long & $mask_long) === ($subnet_long & $mask_long);
+        if (!str_contains($cidr, '/')) {
+            return false;
         }
 
-        return false;
+        [$subnet, $maskStr] = explode('/', $cidr, 2);
+        $subnet = trim($subnet);
+        $maskStr = trim($maskStr);
+
+        if ($subnet === '' || $maskStr === '' || !ctype_digit($maskStr)) {
+            return false;
+        }
+
+        $mask = (int) $maskStr;
+
+        $ipBin     = @inet_pton($ip);
+        $subnetBin = @inet_pton($subnet);
+
+        if ($ipBin === false || $subnetBin === false) {
+            return false;
+        }
+
+        /* Family must match: IPv4 -> 4 bytes, IPv6 -> 16 bytes. */
+        if (strlen($ipBin) !== strlen($subnetBin)) {
+            return false;
+        }
+
+        $maxMask = strlen($ipBin) * 8; /* 32 or 128 */
+
+        if ($mask > $maxMask) {
+            return false;
+        }
+
+        return $this->bits_match($ipBin, $subnetBin, $mask);
+    }
+
+    /**
+     * Compare the first $mask bits of two binary IP addresses.
+     *
+     * @since 1.1.0
+     *
+     * @param string $ipBin     Packed client IP (4 or 16 bytes).
+     * @param string $subnetBin Packed subnet (same length as $ipBin).
+     * @param int    $mask      Prefix length in bits (0..32 or 0..128).
+     * @return bool
+     */
+    private function bits_match(string $ipBin, string $subnetBin, int $mask): bool
+    {
+        if ($mask === 0) {
+            return true;
+        }
+
+        $fullBytes = intdiv($mask, 8);
+        $bits      = $mask % 8;
+
+        if ($fullBytes > 0 && substr($ipBin, 0, $fullBytes) !== substr($subnetBin, 0, $fullBytes)) {
+            return false;
+        }
+
+        if ($bits === 0) {
+            return true;
+        }
+
+        /* Top $bits bits of a byte: e.g. bits=3 -> 0b11100000 (0xE0). */
+        $maskByte = (0xFF << (8 - $bits)) & 0xFF;
+
+        return (ord($ipBin[$fullBytes]) & $maskByte) === (ord($subnetBin[$fullBytes]) & $maskByte);
     }
 
     /**

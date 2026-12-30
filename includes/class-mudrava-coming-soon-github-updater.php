@@ -218,16 +218,72 @@ class Mudrava_Coming_Soon_GitHub_Updater
 
         $proper_destination = WP_PLUGIN_DIR . '/' . $this->slug;
 
-        $wp_filesystem->move($result['destination'], $proper_destination);
+        /*
+         * The GitHub archive extracts to a "repo-tag" directory that does not
+         * match the plugin slug. Move it into place; if the destination is
+         * occupied by a stale directory, clear it and retry once. Bail out
+         * (leaving $result untouched) if the move still fails (BUG-40).
+         */
+        $moved = $wp_filesystem->move($result['destination'], $proper_destination);
 
-        $result['destination']      = $proper_destination;
-        $result['destination_name'] = $this->slug;
+        if (! $moved && $wp_filesystem->exists($proper_destination)) {
+            $wp_filesystem->delete($proper_destination, true);
+            $moved = $wp_filesystem->move($result['destination'], $proper_destination);
+        }
+
+        if (! $moved) {
+            return $result;
+        }
+
+        $result['destination']        = $proper_destination;
+        $result['destination_name']   = $this->slug;
         $result['remote_destination'] = $proper_destination;
 
-        /* Re-activate if it was active before. */
-        activate_plugin($this->basename);
+        /* Re-activate only if the plugin was active before the update (SEC-11). */
+        if (is_plugin_active($this->basename)) {
+            activate_plugin($this->basename);
+        }
 
         return $result;
+    }
+
+    /**
+     * Whether a download URL points to a host we trust for plugin packages.
+     *
+     * Hardening (SEC-07): only GitHub-owned hosts are accepted so a redirected
+     * or compromised asset cannot serve arbitrary code to the upgrader.
+     *
+     * @since 1.1.0
+     *
+     * @param string $url Candidate URL.
+     * @return bool
+     */
+    private function is_trusted_download_url(string $url): bool
+    {
+        /* The package URL is downloaded and installed by the WP upgrader, so
+         * the scheme must be pinned to https. A non-https scheme (ftp:, etc.)
+         * on an otherwise-trusted host is not an acceptable package source. */
+        $scheme = wp_parse_url($url, PHP_URL_SCHEME);
+
+        if (!is_string($scheme) || 'https' !== strtolower($scheme)) {
+            return false;
+        }
+
+        $host = wp_parse_url($url, PHP_URL_HOST);
+
+        if (!is_string($host) || '' === $host) {
+            return false;
+        }
+
+        $trusted = [
+            'github.com',
+            'api.github.com',
+            'codeload.github.com',
+            'objects.githubusercontent.com',
+            'raw.githubusercontent.com',
+        ];
+
+        return in_array(strtolower($host), $trusted, true);
     }
 
     /**
@@ -248,7 +304,7 @@ class Mudrava_Coming_Soon_GitHub_Updater
         $url = "https://api.github.com/repos/{$this->repo}/releases/latest";
 
         $response = wp_remote_get($url, [
-            'timeout'    => 10,
+            'timeout'    => 5,
             'headers'    => [
                 'Accept' => 'application/vnd.github.v3+json',
             ],
@@ -268,18 +324,34 @@ class Mudrava_Coming_Soon_GitHub_Updater
             return null;
         }
 
-        /* Prefer .zip asset, fall back to GitHub source zipball. */
-        $download_url = $body['zipball_url'] ?? '';
+        /*
+         * Prefer a trusted .zip asset, fall back to the GitHub source zipball.
+         * Only GitHub-owned hosts are accepted (SEC-07 hardening): the package
+         * URL is downloaded and installed by the WP upgrader, so a compromised
+         * or redirected asset host must not be able to supply arbitrary code.
+         */
+        $download_url = '';
 
         if (!empty($body['assets']) && is_array($body['assets'])) {
             foreach ($body['assets'] as $asset) {
+                $candidate = $asset['browser_download_url'] ?? '';
+
                 if (
-                    isset($asset['browser_download_url'])
-                    && str_ends_with($asset['browser_download_url'], '.zip')
+                    is_string($candidate)
+                    && str_ends_with($candidate, '.zip')
+                    && $this->is_trusted_download_url($candidate)
                 ) {
-                    $download_url = $asset['browser_download_url'];
+                    $download_url = $candidate;
                     break;
                 }
+            }
+        }
+
+        if ('' === $download_url) {
+            $zipball = $body['zipball_url'] ?? '';
+
+            if (is_string($zipball) && $this->is_trusted_download_url($zipball)) {
+                $download_url = $zipball;
             }
         }
 

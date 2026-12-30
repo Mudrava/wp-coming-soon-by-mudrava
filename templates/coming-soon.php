@@ -31,12 +31,23 @@ if (!defined('ABSPATH')) {
 $overlay_rgba = 'transparent';
 if ($background_overlay_opacity > 0 && !empty($background_overlay_color)) {
     $hex = ltrim($background_overlay_color, '#');
+    /* Expand 3-digit shorthand so substr offsets are correct (#f00 -> ff0000). */
+    if (3 === strlen($hex)) {
+        $hex = $hex[0] . $hex[0] . $hex[1] . $hex[1] . $hex[2] . $hex[2];
+    }
+    if (6 === strlen($hex) && false === ctype_xdigit($hex)) {
+        $hex = '000000';
+    }
     $r   = hexdec(substr($hex, 0, 2));
     $g   = hexdec(substr($hex, 2, 2));
     $b   = hexdec(substr($hex, 4, 2));
     $a   = round($background_overlay_opacity / 100, 2);
     $overlay_rgba = "rgba({$r},{$g},{$b},{$a})";
 }
+
+/* Readable text color for the chosen background (auto-contrast). */
+$text_color = isset($text_color) ? $text_color : '#ffffff';
+$text_rgb   = ('#111827' === $text_color) ? '17,24,39' : '255,255,255';
 
 /* Determine whether an overlay or blur is needed. */
 $has_overlay = ($background_overlay_opacity > 0 || $background_blur > 0) && !empty($background_image);
@@ -60,6 +71,8 @@ $has_overlay = ($background_overlay_opacity > 0 || $background_blur > 0) && !emp
             --mcs-bg-position: <?php echo esc_attr($background_position); ?>;
             --mcs-overlay: <?php echo $overlay_rgba; ?>;
             --mcs-bg-blur: <?php echo (int) $background_blur; ?>px;
+            --mcs-text-color: <?php echo esc_attr($text_color); ?>;
+            --mcs-text-rgb: <?php echo esc_attr($text_rgb); ?>;
         }
     </style>
 

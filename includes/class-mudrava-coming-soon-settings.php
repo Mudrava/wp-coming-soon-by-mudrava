@@ -137,6 +137,17 @@ class Mudrava_Coming_Soon_Settings
         }
 
         $sanitized = $this->sanitize_settings($params, $current);
+
+        /*
+         * Server-side preview token regeneration (SEC-04). Access tokens must
+         * never be generated client-side. When the client requests it, mint a
+         * fresh CSPRNG token here. The flag itself is not a persisted setting
+         * (sanitize_settings does not copy it), so it never lands in the option.
+         */
+        if (!empty($params['regenerate_preview_token'])) {
+            $sanitized['preview_token'] = wp_generate_password(32, false);
+        }
+
         $this->save($sanitized);
 
         return new \WP_REST_Response($sanitized, 200);
@@ -167,23 +178,6 @@ class Mudrava_Coming_Soon_Settings
     }
 
     /**
-     * Retrieve a single setting value.
-     *
-     * @since 1.0.0
-     *
-     * @param string $key     Setting key.
-     * @param mixed  $default Fallback value if key does not exist.
-     * @return mixed
-     */
-    public static function get(string $key, mixed $default = null): mixed
-    {
-        $settings = self::get_instance()->get_all();
-        $defaults = self::get_defaults();
-
-        return $settings[$key] ?? $default ?? ($defaults[$key] ?? null);
-    }
-
-    /**
      * Persist settings to the database and invalidate cache.
      *
      * @since 1.0.0
@@ -199,20 +193,32 @@ class Mudrava_Coming_Soon_Settings
     /**
      * Populate default settings if the option does not yet exist.
      *
-     * Called during plugin activation to ensure all required keys are present.
+     * Called during plugin activation to ensure all required keys are present
+     * and a preview token exists. Tolerates a corrupted (non-array) option by
+     * resetting it to defaults.
      *
      * @since 1.0.0
      */
     public function ensure_defaults(): void
     {
-        $existing = get_option(self::OPTION_KEY, false);
+        $existing    = get_option(self::OPTION_KEY, false);
+        $needs_write = false;
 
         if (false === $existing) {
-            $defaults = self::get_defaults();
-            $defaults['preview_token'] = wp_generate_password(32, false);
-            add_option(self::OPTION_KEY, $defaults, '', true);
-        } elseif (is_array($existing) && empty($existing['preview_token'])) {
+            $existing    = self::get_defaults();
+            $needs_write = true;
+        } elseif (!is_array($existing)) {
+            /* Corrupted option (not an array) — reset to a sane shape. */
+            $existing    = self::get_defaults();
+            $needs_write = true;
+        }
+
+        if (empty($existing['preview_token'])) {
             $existing['preview_token'] = wp_generate_password(32, false);
+            $needs_write               = true;
+        }
+
+        if ($needs_write) {
             update_option(self::OPTION_KEY, $existing, true);
         }
     }
@@ -235,6 +241,7 @@ class Mudrava_Coming_Soon_Settings
             'retry_after'                => 86400,
             'bypass_roles'               => ['administrator'],
             'ip_whitelist'               => [],
+            'trust_proxy_headers'        => false,
             'preview_token'              => '',
             'custom_css'                 => '',
             'background_color'           => '#0f172a',
@@ -245,7 +252,7 @@ class Mudrava_Coming_Soon_Settings
             'background_size'            => 'cover',
             'background_position'        => 'center center',
             'social_links'               => [],
-            'show_admin_notice'          => true,
+            'show_admin_bar'             => true,
         ];
     }
 
@@ -274,7 +281,7 @@ class Mudrava_Coming_Soon_Settings
         }
 
         if (array_key_exists('launch_date', $input)) {
-            $sanitized['launch_date'] = sanitize_text_field((string) $input['launch_date']);
+            $sanitized['launch_date'] = $this->normalize_launch_date((string) $input['launch_date']);
         }
 
         if (array_key_exists('page_title', $input)) {
@@ -310,7 +317,7 @@ class Mudrava_Coming_Soon_Settings
         }
 
         if (array_key_exists('background_color', $input)) {
-            $color = sanitize_hex_color((string) $input['background_color']);
+            $color = $this->normalize_hex_color((string) $input['background_color']);
             if ($color) {
                 $sanitized['background_color'] = $color;
             }
@@ -326,7 +333,7 @@ class Mudrava_Coming_Soon_Settings
         }
 
         if (array_key_exists('background_overlay_color', $input)) {
-            $color = sanitize_hex_color((string) $input['background_overlay_color']);
+            $color = $this->normalize_hex_color((string) $input['background_overlay_color']);
             if ($color) {
                 $sanitized['background_overlay_color'] = $color;
             }
@@ -346,15 +353,22 @@ class Mudrava_Coming_Soon_Settings
         }
 
         if (array_key_exists('background_position', $input)) {
-            $sanitized['background_position'] = sanitize_text_field((string) $input['background_position']);
+            $position = $this->sanitize_background_position((string) $input['background_position']);
+            if ($position !== '') {
+                $sanitized['background_position'] = $position;
+            }
         }
 
         if (array_key_exists('social_links', $input)) {
             $sanitized['social_links'] = $this->sanitize_social_links((array) $input['social_links']);
         }
 
-        if (array_key_exists('show_admin_notice', $input)) {
-            $sanitized['show_admin_notice'] = (bool) $input['show_admin_notice'];
+        if (array_key_exists('trust_proxy_headers', $input)) {
+            $sanitized['trust_proxy_headers'] = (bool) $input['trust_proxy_headers'];
+        }
+
+        if (array_key_exists('show_admin_bar', $input)) {
+            $sanitized['show_admin_bar'] = (bool) $input['show_admin_bar'];
         }
 
         return $sanitized;
@@ -393,32 +407,73 @@ class Mudrava_Coming_Soon_Settings
     /**
      * Sanitize an array of IP addresses or CIDR ranges.
      *
+     * Strict validation: each entry must be a bare valid IP or a CIDR whose
+     * subnet is a valid IP and whose mask is within the family range
+     * (0-32 IPv4, 0-128 IPv6). Garbage such as "abc/99", "1.2.3.4/33" or
+     * "999.1.1.1/24" is discarded. Entries are normalized to canonical
+     * "subnet/mask" form and de-duplicated.
+     *
      * @since 1.0.0
      *
      * @param array $ips Raw IP/CIDR array.
-     * @return string[] Validated entries.
+     * @return string[] Validated, normalized entries.
      */
     private function sanitize_ip_list(array $ips): array
     {
         $clean = [];
 
         foreach ($ips as $ip) {
-            $ip = trim(sanitize_text_field((string) $ip));
-
-            if (empty($ip)) {
+            if (!is_scalar($ip)) {
                 continue;
             }
 
-            /* Accept plain IP addresses and CIDR notation. */
-            if (
-                filter_var($ip, FILTER_VALIDATE_IP)
-                || preg_match('/^[\d.:a-fA-F]+\/\d{1,3}$/', $ip)
-            ) {
+            $ip = trim(sanitize_text_field((string) $ip));
+
+            if ($ip === '') {
+                continue;
+            }
+
+            if (str_contains($ip, '/')) {
+                $parts = explode('/', $ip, 2);
+
+                if (count($parts) !== 2) {
+                    continue;
+                }
+
+                [$subnet, $maskStr] = $parts;
+                $subnet  = trim($subnet);
+                $maskStr = trim($maskStr);
+
+                if ($subnet === '' || $maskStr === '' || !ctype_digit($maskStr)) {
+                    continue;
+                }
+
+                $mask = (int) $maskStr;
+
+                if (filter_var($subnet, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+                    if ($mask > 128) {
+                        continue;
+                    }
+                } elseif (filter_var($subnet, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+                    if ($mask > 32) {
+                        continue;
+                    }
+                } else {
+                    /* Neither a valid IPv4 nor IPv6 subnet. */
+                    continue;
+                }
+
+                $clean[] = $subnet . '/' . $mask;
+            } else {
+                if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+                    continue;
+                }
+
                 $clean[] = $ip;
             }
         }
 
-        return array_unique($clean);
+        return array_values(array_unique($clean));
     }
 
     /**
@@ -438,12 +493,14 @@ class Mudrava_Coming_Soon_Settings
                 continue;
             }
 
+            $id       = sanitize_key($link['id'] ?? '');
             $platform = sanitize_key($link['platform'] ?? '');
             $url      = esc_url_raw($link['url'] ?? '');
             $label    = sanitize_text_field($link['label'] ?? '');
 
             if (!empty($platform) && !empty($url)) {
                 $clean[] = [
+                    'id'       => $id,
                     'platform' => $platform,
                     'url'      => $url,
                     'label'    => $label,
@@ -452,6 +509,103 @@ class Mudrava_Coming_Soon_Settings
         }
 
         return $clean;
+    }
+
+    /**
+     * Normalize a launch-date value to unambiguous UTC ISO 8601.
+     *
+     * Accepts an ISO 8601 string with an explicit offset (the format the
+     * settings UI now sends) or a naive datetime (legacy values), which is
+     * interpreted in the site timezone. Returns '' for empty/invalid input so
+     * a bogus date never disables the auto-bypass silently in a surprising way.
+     *
+     * @since 1.1.0
+     *
+     * @param string $value Raw launch date.
+     * @return string UTC ISO 8601 (Y-m-d\TH:i:s\Z) or ''.
+     */
+    private function normalize_launch_date(string $value): string
+    {
+        $value = trim(sanitize_text_field($value));
+
+        if ($value === '') {
+            return '';
+        }
+
+        try {
+            /* Explicit offset in the string wins; otherwise use site timezone. */
+            $dt = new DateTimeImmutable($value, wp_timezone());
+        } catch (\Exception $e) {
+            return '';
+        }
+
+        return $dt->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z');
+    }
+
+    /**
+     * Validate and normalize a hex color to 6-digit form (#rrggbb).
+     *
+     * sanitize_hex_color accepts 3-digit shorthand (#f00); the template's
+     * rgba() computation assumes 6 digits, so shorthand is expanded here.
+     * Returns null for invalid input (caller keeps the current value).
+     *
+     * @since 1.1.0
+     *
+     * @param string $value Raw color.
+     * @return string|null 6-digit hex (#rrggbb) or null.
+     */
+    private function normalize_hex_color(string $value): ?string
+    {
+        $value = trim($value);
+
+        if ($value === '') {
+            return null;
+        }
+
+        $hex = sanitize_hex_color($value);
+
+        if (null === $hex) {
+            return null;
+        }
+
+        /* Expand 3-digit shorthand: #f00 -> #ff0000. */
+        if (4 === strlen($hex)) {
+            $hex = '#' . $hex[1] . $hex[1] . $hex[2] . $hex[2] . $hex[3] . $hex[3];
+        }
+
+        return $hex;
+    }
+
+    /**
+     * Sanitize the CSS background-position value.
+     *
+     * The value is emitted into a <style> block as a CSS custom property.
+     * esc_attr does not stop CSS injection (;, }, /*, url()), so only a
+     * conservative charset is allowed: position keywords, percentages,
+     * lengths, and the separators between them. Anything else falls back to
+     * the current value via the caller (empty string means "keep current").
+     *
+     * @since 1.1.0
+     *
+     * @param string $value Raw position.
+     * @return string Sanitized position, or '' if invalid (caller keeps current).
+     */
+    private function sanitize_background_position(string $value): string
+    {
+        $value = trim(sanitize_text_field($value));
+
+        if ($value === '') {
+            return '';
+        }
+
+        /* Allow letters, digits, spaces, %, ., #, - (covers keywords like
+         * "center center", "50% 50%", "10px 20px"). Reject ; { } < > ( ) / \
+         * and quotes which enable CSS breakout. */
+        if (preg_match('/^[A-Za-z0-9\s%,.#-]+$/', $value) !== 1) {
+            return '';
+        }
+
+        return $value;
     }
 
     /**
@@ -540,7 +694,15 @@ class Mudrava_Coming_Soon_Settings
                     ],
                 ],
             ],
-            'show_admin_notice' => [
+            'trust_proxy_headers' => [
+                'type'              => 'boolean',
+                'sanitize_callback' => 'rest_sanitize_boolean',
+            ],
+            'show_admin_bar' => [
+                'type'              => 'boolean',
+                'sanitize_callback' => 'rest_sanitize_boolean',
+            ],
+            'regenerate_preview_token' => [
                 'type'              => 'boolean',
                 'sanitize_callback' => 'rest_sanitize_boolean',
             ],

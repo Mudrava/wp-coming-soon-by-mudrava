@@ -5,8 +5,11 @@
  * meta description), Retry-After header (human-friendly hours/days),
  * and optional launch date with toggle.
  *
+ * Retry-After math lives in src/shared/retry-utils (unit-tested); launch-date
+ * conversions in src/shared/countdown-utils.
+ *
  * @package Mudrava\ComingSoon
- * @since   1.0.0
+ * @since 1.0.0
  */
 
 import { __ } from '@wordpress/i18n';
@@ -19,40 +22,67 @@ import {
     SelectControl,
     Button,
 } from '@wordpress/components';
-import { useState, useMemo, useCallback } from '@wordpress/element';
-
-/**
- * Convert seconds to a human-friendly display value + unit.
- *
- * @param {number} seconds
- * @return {{ value: number, unit: string }}
- */
-function secondsToDisplay(seconds) {
-    if (seconds >= 86400 && seconds % 86400 === 0) {
-        return { value: seconds / 86400, unit: 'days' };
-    }
-    return { value: Math.round(seconds / 3600), unit: 'hours' };
-}
+import { useState, useMemo, useEffect } from '@wordpress/element';
+import { isoToLocalValue, localValueToIso } from '../../shared/countdown-utils';
+import {
+    secondsToDisplay,
+    secondsInUnit,
+    valueUnitToSeconds,
+    clampRetryAfter,
+    SECONDS_PER_DAY,
+} from '../../shared/retry-utils';
 
 export default function GeneralTab({ settings, updateSetting }) {
-    const retryDisplay = useMemo(
-        () => secondsToDisplay(settings.retry_after || 86400),
-        [settings.retry_after]
+    const initialDisplay = useMemo(
+        () => secondsToDisplay(settings.retry_after || SECONDS_PER_DAY),
+        [] /* initialize once from the loaded value */
     );
 
-    const [retryValue, setRetryValue] = useState(String(retryDisplay.value));
-    const [retryUnit, setRetryUnit] = useState(retryDisplay.unit);
+    const [retryValue, setRetryValue] = useState(String(initialDisplay.value));
+    const [retryUnit, setRetryUnit] = useState(initialDisplay.unit);
 
     /**
-     * Update retry_after in seconds when value or unit changes.
+     * Resync the displayed value/unit when the server returns a different
+     * retry_after than what the inputs currently represent (e.g. clamped on
+     * save). Avoids fighting the user while typing: only resyncs when the
+     * stored seconds no longer match the current value×unit.
      */
-    const handleRetryChange = (newValue, newUnit) => {
-        const num = parseInt(newValue, 10);
-        if (isNaN(num) || num < 1) return;
+    useEffect(() => {
+        const currentSeconds = valueUnitToSeconds(retryValue, retryUnit);
 
-        const multiplier = newUnit === 'days' ? 86400 : 3600;
-        const seconds = Math.min(num * multiplier, 2592000); // Max 30 days
-        updateSetting('retry_after', seconds);
+        if (currentSeconds !== settings.retry_after) {
+            const next = secondsToDisplay(settings.retry_after || SECONDS_PER_DAY);
+            setRetryValue(String(next.value));
+            setRetryUnit(next.unit);
+        }
+    }, [settings.retry_after]); /* eslint-disable-line react-hooks/exhaustive-deps */
+
+    /**
+     * Update retry_after (seconds) when the numeric value changes.
+     */
+    const handleValueChange = (newValue) => {
+        setRetryValue(newValue);
+        const num = parseInt(newValue, 10);
+        if (isNaN(num) || num < 1) {
+            return;
+        }
+        updateSetting('retry_after', valueUnitToSeconds(newValue, retryUnit));
+    };
+
+    /**
+     * Switching units preserves the underlying seconds and re-expresses the
+     * number in the new unit (24 hours -> 1 day), instead of silently keeping
+     * the same number under a different unit.
+     */
+    const handleUnitChange = (newUnit) => {
+        const currentSeconds = valueUnitToSeconds(retryValue, retryUnit);
+
+        setRetryUnit(newUnit);
+
+        const next = secondsInUnit(currentSeconds, newUnit);
+        setRetryValue(String(next.value));
+
+        updateSetting('retry_after', clampRetryAfter(currentSeconds));
     };
 
     return (
@@ -95,10 +125,7 @@ export default function GeneralTab({ settings, updateSetting }) {
                         type="number"
                         min="1"
                         value={retryValue}
-                        onChange={(val) => {
-                            setRetryValue(val);
-                            handleRetryChange(val, retryUnit);
-                        }}
+                        onChange={handleValueChange}
                     />
                     <SelectControl
                         value={retryUnit}
@@ -106,10 +133,7 @@ export default function GeneralTab({ settings, updateSetting }) {
                             { label: __('Hours', 'wp-coming-soon-by-mudrava'), value: 'hours' },
                             { label: __('Days', 'wp-coming-soon-by-mudrava'), value: 'days' },
                         ]}
-                        onChange={(val) => {
-                            setRetryUnit(val);
-                            handleRetryChange(retryValue, val);
-                        }}
+                        onChange={handleUnitChange}
                     />
                 </div>
             </PanelBody>
@@ -129,8 +153,8 @@ export default function GeneralTab({ settings, updateSetting }) {
                         <TextControl
                             label={__('Launch Date & Time', 'wp-coming-soon-by-mudrava')}
                             type="datetime-local"
-                            value={settings.launch_date ? settings.launch_date.slice(0, 16) : ''}
-                            onChange={(val) => updateSetting('launch_date', val ? val + ':00' : '')}
+                            value={isoToLocalValue(settings.launch_date)}
+                            onChange={(val) => updateSetting('launch_date', localValueToIso(val))}
                         />
                         {settings.launch_date && (
                             <Button

@@ -1,10 +1,11 @@
 /**
  * Settings – Access Tab
  *
- * Controls for bypass roles, IP whitelist, and preview link management.
+ * Controls for bypass roles, IP whitelist, proxy-header trust, and preview
+ * link management (token regenerated server-side).
  *
  * @package Mudrava\ComingSoon
- * @since   1.0.0
+ * @since 1.0.0
  */
 
 import { __ } from '@wordpress/i18n';
@@ -12,21 +13,34 @@ import {
     PanelBody,
     PanelRow,
     CheckboxControl,
+    ToggleControl,
     TextControl,
     Button,
-    ExternalLink,
 } from '@wordpress/components';
-import { useState, useMemo, useCallback, useRef } from '@wordpress/element';
+import { useState, useMemo, useCallback, useEffect, useRef } from '@wordpress/element';
 import { FormTokenField } from '@wordpress/components';
+import apiFetch from '@wordpress/api-fetch';
+
+const config = window.mudravaComingSoon || {};
+const SETTINGS_PATH = (config.restUrl || '/wp-json/mudrava/coming-soon/v1/') + 'settings';
 
 export default function AccessTab({ settings, updateSetting }) {
-    const { roles = {} } = window.mudravaComingSoon || {};
-    const { previewUrl = '' } = window.mudravaComingSoon || {};
+    const { roles = {} } = config;
+    const { previewUrl = '' } = config;
 
     const [copied, setCopied] = useState(false);
-    const inputRef = useRef(null);
+    const [regenerating, setRegenerating] = useState(false);
+    const [regenError, setRegenError] = useState(null);
+    const copyTimerRef = useRef(null);
 
     const bypassRoles = settings.bypass_roles || [];
+
+    /* Clear any pending "copied" reset timer on unmount. */
+    useEffect(() => () => {
+        if (copyTimerRef.current) {
+            clearTimeout(copyTimerRef.current);
+        }
+    }, []);
 
     /**
      * Build the full preview URL dynamically so it always reflects the
@@ -51,23 +65,15 @@ export default function AccessTab({ settings, updateSetting }) {
         updateSetting('bypass_roles', updated);
     };
 
-    const handleCopyPreview = useCallback(() => {
-        if (!currentPreviewUrl) return;
-
-        /* Try modern Clipboard API first, fall back to execCommand. */
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(currentPreviewUrl).then(() => {
-                setCopied(true);
-                setTimeout(() => setCopied(false), 2000);
-            }).catch(() => {
-                fallbackCopy(currentPreviewUrl);
-            });
-        } else {
-            fallbackCopy(currentPreviewUrl);
+    const markCopied = useCallback(() => {
+        setCopied(true);
+        if (copyTimerRef.current) {
+            clearTimeout(copyTimerRef.current);
         }
-    }, [currentPreviewUrl]);
+        copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
+    }, []);
 
-    const fallbackCopy = (text) => {
+    const fallbackCopy = useCallback((text) => {
         const textarea = document.createElement('textarea');
         textarea.value = text;
         textarea.style.position = 'fixed';
@@ -76,21 +82,47 @@ export default function AccessTab({ settings, updateSetting }) {
         textarea.select();
         try {
             document.execCommand('copy');
-            setCopied(true);
-            setTimeout(() => setCopied(false), 2000);
+            markCopied();
         } catch {
             /* Silent fail — unlikely in admin context. */
         }
         document.body.removeChild(textarea);
-    };
+    }, [markCopied]);
 
-    const handleRegenerateToken = () => {
-        const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
-        let token = '';
-        for (let i = 0; i < 32; i++) {
-            token += chars.charAt(Math.floor(Math.random() * chars.length));
+    const handleCopyPreview = useCallback(() => {
+        if (!currentPreviewUrl) return;
+
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(currentPreviewUrl).then(markCopied).catch(() => {
+                fallbackCopy(currentPreviewUrl);
+            });
+        } else {
+            fallbackCopy(currentPreviewUrl);
         }
-        updateSetting('preview_token', token);
+    }, [currentPreviewUrl, markCopied, fallbackCopy]);
+
+    /**
+     * Regenerate the preview token SERVER-SIDE. Access tokens must never be
+     * generated in the browser (Math.random is not cryptographically secure).
+     * The server mints a fresh CSPRNG token and returns the updated settings.
+     */
+    const handleRegenerateToken = async () => {
+        setRegenerating(true);
+        setRegenError(null);
+        try {
+            const data = await apiFetch({
+                url: SETTINGS_PATH,
+                method: 'POST',
+                data: { regenerate_preview_token: true },
+            });
+            if (data && data.preview_token) {
+                updateSetting('preview_token', data.preview_token);
+            }
+        } catch (err) {
+            setRegenError(err.message || __('Failed to regenerate token.', 'wp-coming-soon-by-mudrava'));
+        } finally {
+            setRegenerating(false);
+        }
     };
 
     return (
@@ -120,6 +152,17 @@ export default function AccessTab({ settings, updateSetting }) {
                     placeholder={__('Enter IP address…', 'wp-coming-soon-by-mudrava')}
                     tokenizeOnSpace
                 />
+                <PanelRow>
+                    <ToggleControl
+                        label={__('Trust proxy / CDN headers', 'wp-coming-soon-by-mudrava')}
+                        help={__(
+                            'Only enable if this site is behind a trusted reverse proxy or CDN (e.g. Cloudflare) that sets the client IP. When off, the server uses the direct connection IP, which cannot be spoofed.',
+                            'wp-coming-soon-by-mudrava'
+                        )}
+                        checked={!!settings.trust_proxy_headers}
+                        onChange={(val) => updateSetting('trust_proxy_headers', val)}
+                    />
+                </PanelRow>
             </PanelBody>
 
             <PanelBody title={__('Preview Link', 'wp-coming-soon-by-mudrava')} initialOpen={false}>
@@ -127,17 +170,13 @@ export default function AccessTab({ settings, updateSetting }) {
                     {__('Share this link to let someone preview the site without logging in.', 'wp-coming-soon-by-mudrava')}
                 </p>
                 <TextControl
-                    ref={inputRef}
                     value={currentPreviewUrl}
                     readOnly
                     label={__('Preview URL', 'wp-coming-soon-by-mudrava')}
                     onFocus={(e) => e.target.select()}
                 />
-                <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
-                    <Button
-                        variant="secondary"
-                        onClick={handleCopyPreview}
-                    >
+                <div style={{ display: 'flex', gap: '8px', marginTop: '8px', alignItems: 'center' }}>
+                    <Button variant="secondary" onClick={handleCopyPreview}>
                         {copied
                             ? __('Copied!', 'wp-coming-soon-by-mudrava')
                             : __('Copy Preview Link', 'wp-coming-soon-by-mudrava')}
@@ -145,10 +184,22 @@ export default function AccessTab({ settings, updateSetting }) {
                     <Button
                         variant="tertiary"
                         onClick={handleRegenerateToken}
+                        isBusy={regenerating}
+                        disabled={regenerating}
                     >
-                        {__('Regenerate', 'wp-coming-soon-by-mudrava')}
+                        {regenerating
+                            ? __('Regenerating…', 'wp-coming-soon-by-mudrava')
+                            : __('Regenerate', 'wp-coming-soon-by-mudrava')}
                     </Button>
                 </div>
+                {regenError && (
+                    <p className="components-base-control__help" style={{ color: '#b32d2e', marginTop: '8px' }} role="alert">
+                        {regenError}
+                    </p>
+                )}
+                <p className="components-base-control__help" style={{ marginTop: '8px' }}>
+                    {__('Regenerating invalidates any previously shared preview links.', 'wp-coming-soon-by-mudrava')}
+                </p>
             </PanelBody>
         </div>
     );

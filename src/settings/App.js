@@ -5,10 +5,10 @@
  * a tabbed interface with General, Access, and Advanced panels.
  *
  * @package Mudrava\ComingSoon
- * @since   1.0.0
+ * @since 1.0.0
  */
 
-import { useState, useEffect, useCallback } from '@wordpress/element';
+import { useState, useEffect, useCallback, useRef } from '@wordpress/element';
 import { TabPanel, Button, Snackbar } from '@wordpress/components';
 import { __ } from '@wordpress/i18n';
 import apiFetch from '@wordpress/api-fetch';
@@ -16,6 +16,11 @@ import apiFetch from '@wordpress/api-fetch';
 import GeneralTab from './components/GeneralTab';
 import AccessTab from './components/AccessTab';
 import AdvancedTab from './components/AdvancedTab';
+
+const config = window.mudravaComingSoon || {};
+
+/* REST path for settings, derived from the localized root (no hardcoding). */
+const SETTINGS_PATH = (config.restUrl || '/wp-json/mudrava/coming-soon/v1/') + 'settings';
 
 const TABS = [
     {
@@ -39,20 +44,56 @@ export default function App() {
     const [settings, setSettings] = useState(null);
     const [saving, setSaving] = useState(false);
     const [notice, setNotice] = useState(null);
+    const [loadError, setLoadError] = useState(null);
+    const [reloadKey, setReloadKey] = useState(0);
 
-    /* Fetch settings on mount. */
+    /* Baseline snapshot of the last loaded/saved settings, used to detect
+     * unsaved changes for the beforeunload guard. */
+    const baselineRef = useRef(null);
+
+    /* Fetch settings on mount (and on retry via reloadKey). */
     useEffect(() => {
-        apiFetch({
-            path: 'mudrava/coming-soon/v1/settings',
-        }).then((data) => {
-            setSettings(data);
-        }).catch((err) => {
-            setNotice({
-                status: 'error',
-                content: err.message || __('Failed to load settings.', 'wp-coming-soon-by-mudrava'),
+        let cancelled = false;
+
+        apiFetch({ url: SETTINGS_PATH })
+            .then((data) => {
+                if (cancelled) {
+                    return;
+                }
+                setSettings(data);
+                baselineRef.current = JSON.stringify(data);
+                setLoadError(null);
+            })
+            .catch((err) => {
+                if (cancelled) {
+                    return;
+                }
+                setLoadError(err.message || __('Failed to load settings.', 'wp-coming-soon-by-mudrava'));
             });
-        });
-    }, []);
+
+        return () => {
+            cancelled = true;
+        };
+    }, [reloadKey]);
+
+    const isDirty =
+        settings &&
+        baselineRef.current !== null &&
+        JSON.stringify(settings) !== baselineRef.current;
+
+    /* Warn before leaving with unsaved changes. */
+    useEffect(() => {
+        if (!isDirty) {
+            return undefined;
+        }
+        const handler = (e) => {
+            e.preventDefault();
+            e.returnValue = '';
+            return '';
+        };
+        window.addEventListener('beforeunload', handler);
+        return () => window.removeEventListener('beforeunload', handler);
+    }, [isDirty]);
 
     /**
      * Update a single setting value.
@@ -68,19 +109,22 @@ export default function App() {
      * Save settings via REST API.
      */
     const handleSave = useCallback(async () => {
-        if (!settings) return;
+        if (!settings) {
+            return;
+        }
 
         setSaving(true);
         setNotice(null);
 
         try {
             const updated = await apiFetch({
-                path: 'mudrava/coming-soon/v1/settings',
+                url: SETTINGS_PATH,
                 method: 'POST',
                 data: settings,
             });
 
             setSettings(updated);
+            baselineRef.current = JSON.stringify(updated);
             setNotice({
                 status: 'success',
                 content: __('Settings saved.', 'wp-coming-soon-by-mudrava'),
@@ -95,6 +139,24 @@ export default function App() {
         }
     }, [settings]);
 
+    /* Load-error state: show a clear message + retry instead of an eternal
+     * "Loading…" (the previous early-return hid the error Snackbar). */
+    if (loadError) {
+        return (
+            <div className="mudrava-cs-settings">
+                <div className="mudrava-cs-settings__error" role="alert">
+                    <p>{loadError}</p>
+                    <Button
+                        variant="secondary"
+                        onClick={() => setReloadKey((k) => k + 1)}
+                    >
+                        {__('Retry', 'wp-coming-soon-by-mudrava')}
+                    </Button>
+                </div>
+            </div>
+        );
+    }
+
     if (!settings) {
         return (
             <div className="mudrava-cs-settings">
@@ -103,7 +165,7 @@ export default function App() {
         );
     }
 
-    const { editPageUrl, version } = window.mudravaComingSoon || {};
+    const { editPageUrl, version } = config;
 
     return (
         <div className="mudrava-cs-settings">
@@ -115,6 +177,11 @@ export default function App() {
                     )}
                 </div>
                 <div className="mudrava-cs-settings__header-right">
+                    {isDirty && (
+                        <span className="mudrava-cs-settings__dirty" aria-live="polite">
+                            {__('Unsaved changes', 'wp-coming-soon-by-mudrava')}
+                        </span>
+                    )}
                     {editPageUrl && (
                         <Button
                             href={editPageUrl}
@@ -171,6 +238,7 @@ export default function App() {
                 <Snackbar
                     status={notice.status}
                     onRemove={() => setNotice(null)}
+                    isDismissible
                 >
                     {notice.content}
                 </Snackbar>

@@ -68,13 +68,23 @@ class Mudrava_Coming_Soon
         /* Gutenberg block registration. */
         add_action('init', [$this, 'register_blocks']);
 
-        /* Admin interface (only in backend context). */
-        if (is_admin()) {
-            $admin = new Mudrava_Coming_Soon_Admin();
-            $admin->init();
+        /*
+         * Admin interface. The Admin class hooks admin_bar_menu, which also
+         * fires on the frontend for logged-in users, so it is instantiated
+         * unconditionally (admins get the "Coming Soon: ON" indicator when
+         * previewing). Its other hooks (admin_menu, admin_notices,
+         * admin_enqueue_scripts) only fire in admin context by nature.
+         */
+        $admin = new Mudrava_Coming_Soon_Admin();
+        $admin->init();
 
-            $this->init_github_updater();
-        }
+        /*
+         * GitHub updater: registered unconditionally so cron-driven update
+         * transient refreshes (which run outside admin context) also see this
+         * plugin. The HTTP call happens only inside the filter when the
+         * transient is stale, so this is cheap on ordinary requests.
+         */
+        $this->init_github_updater();
 
         /* Frontend interception (only on public-facing requests). */
         if (!is_admin()) {
@@ -126,22 +136,21 @@ class Mudrava_Coming_Soon
         ];
 
         $labels = [
-            'days'    => $attributes['labelDays']    ?? 'Days',
-            'hours'   => $attributes['labelHours']   ?? 'Hours',
-            'minutes' => $attributes['labelMinutes'] ?? 'Minutes',
-            'seconds' => $attributes['labelSeconds'] ?? 'Seconds',
+            'days'    => $attributes['labelDays']    ?? __('Days', 'wp-coming-soon-by-mudrava'),
+            'hours'   => $attributes['labelHours']   ?? __('Hours', 'wp-coming-soon-by-mudrava'),
+            'minutes' => $attributes['labelMinutes'] ?? __('Minutes', 'wp-coming-soon-by-mudrava'),
+            'seconds' => $attributes['labelSeconds'] ?? __('Seconds', 'wp-coming-soon-by-mudrava'),
         ];
 
-        $expired_message = $attributes['expiredMessage'] ?? 'We have launched!';
+        $expired_message = $attributes['expiredMessage'] ?? __('We have launched!', 'wp-coming-soon-by-mudrava');
 
         $wrapper_attributes = get_block_wrapper_attributes([
             'data-target-date'     => esc_attr($target_date),
-            'data-labels'          => wp_json_encode($labels),
             'data-expired-message' => esc_attr($expired_message),
         ]);
 
         $html  = '<div ' . $wrapper_attributes . '>';
-        $html .= '<div class="wp-block-mudrava-countdown__grid">';
+        $html .= '<div class="wp-block-mudrava-countdown__grid" role="timer" aria-live="off">';
 
         foreach ($show as $unit => $visible) {
             if ($visible) {

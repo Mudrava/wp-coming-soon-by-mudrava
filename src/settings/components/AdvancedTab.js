@@ -6,7 +6,7 @@
  * and admin bar toggle.
  *
  * @package Mudrava\ComingSoon
- * @since   1.0.0
+ * @since 1.0.0
  */
 
 import { __ } from '@wordpress/i18n';
@@ -21,33 +21,60 @@ import {
     Button,
     __experimentalHStack as HStack,
 } from '@wordpress/components';
-import { useCallback } from '@wordpress/element';
+import { useCallback, useState, useEffect, useId } from '@wordpress/element';
 
 /**
  * Compact color input: native color swatch + hex text field in one row.
+ *
+ * The text field keeps local state so partial hex values can be typed freely;
+ * only a valid 3- or 6-digit hex is committed to settings (BUG-13). The label
+ * is associated with the inputs for screen readers (A11Y-02).
  */
 function ColorInput({ label, value, onChange }) {
-    const hex = value || '#000000';
+    const reactId = useId();
+    const labelId = `${reactId}-label`;
+    const swatchId = `${reactId}-swatch`;
+    const textId = `${reactId}-text`;
+
+    const normalized = value || '#000000';
+    const [text, setText] = useState(normalized);
+
+    /* Resync local text when the committed value changes externally. */
+    useEffect(() => {
+        setText(normalized);
+    }, [normalized]);
+
+    const handleText = (v) => {
+        setText(v);
+        const withHash = v.startsWith('#') ? v : `#${v}`;
+        const isHex6 = /^#[0-9a-fA-F]{6}$/.test(withHash);
+        const isHex3 = /^#[0-9a-fA-F]{3}$/.test(withHash);
+        if (isHex6 || isHex3) {
+            onChange(withHash.toLowerCase());
+        }
+    };
+
     return (
         <div className="mudrava-cs-settings__color-input">
             {label && (
-                <label className="components-base-control__label">{label}</label>
+                <label id={labelId} className="components-base-control__label">
+                    {label}
+                </label>
             )}
             <HStack spacing={3}>
                 <input
+                    id={swatchId}
                     type="color"
-                    value={hex.startsWith('#') ? hex : `#${hex}`}
+                    aria-labelledby={label ? labelId : undefined}
+                    value={normalized.startsWith('#') ? normalized : `#${normalized}`}
                     onChange={(e) => onChange(e.target.value)}
                     className="mudrava-cs-settings__color-swatch"
                 />
                 <TextControl
-                    value={hex}
-                    onChange={(val) => {
-                        const clean = val.startsWith('#') ? val : `#${val}`;
-                        if (/^#[0-9a-fA-F]{0,6}$/.test(clean)) {
-                            onChange(clean);
-                        }
-                    }}
+                    id={textId}
+                    aria-labelledby={label ? labelId : undefined}
+                    value={text}
+                    onChange={handleText}
                     __nextHasNoMarginBottom
                 />
             </HStack>
@@ -65,7 +92,7 @@ const PLATFORM_OPTIONS = [
     { label: 'Pinterest', value: 'pinterest' },
     { label: 'GitHub', value: 'github' },
     { label: 'Telegram', value: 'telegram' },
-    { label: 'Custom', value: 'custom' },
+    { label: __('Custom', 'wp-coming-soon-by-mudrava'), value: 'custom' },
 ];
 
 const BACKGROUND_SIZE_OPTIONS = [
@@ -85,6 +112,14 @@ const BACKGROUND_POSITION_OPTIONS = [
     { label: __('Bottom Center', 'wp-coming-soon-by-mudrava'), value: 'bottom center' },
     { label: __('Bottom Right', 'wp-coming-soon-by-mudrava'), value: 'bottom right' },
 ];
+
+/* Module-level counter for stable social-link React keys (BUG-28). */
+let socialLinkCounter = 0;
+
+function makeSocialLinkId() {
+    socialLinkCounter += 1;
+    return `sl-${socialLinkCounter}`;
+}
 
 export default function AdvancedTab({ settings, updateSetting }) {
     const socialLinks = settings.social_links || [];
@@ -116,7 +151,7 @@ export default function AdvancedTab({ settings, updateSetting }) {
     const addSocialLink = () => {
         updateSetting('social_links', [
             ...socialLinks,
-            { platform: 'facebook', url: '', label: '' },
+            { id: makeSocialLinkId(), platform: 'facebook', url: '', label: '' },
         ]);
     };
 
@@ -211,21 +246,24 @@ export default function AdvancedTab({ settings, updateSetting }) {
 
             <PanelBody title={__('Social Links', 'wp-coming-soon-by-mudrava')} initialOpen={false}>
                 {socialLinks.map((link, index) => (
-                    <div className="mudrava-cs-settings__social-row" key={index}>
+                    <div className="mudrava-cs-settings__social-row" key={link.id || `idx-${index}`}>
                         <SelectControl
                             value={link.platform || 'facebook'}
                             options={PLATFORM_OPTIONS}
                             onChange={(val) => updateSocialLink(index, 'platform', val)}
+                            aria-label={__('Social platform', 'wp-coming-soon-by-mudrava')}
                         />
                         <TextControl
                             placeholder={__('URL', 'wp-coming-soon-by-mudrava')}
                             value={link.url || ''}
                             onChange={(val) => updateSocialLink(index, 'url', val)}
+                            aria-label={__('Social link URL', 'wp-coming-soon-by-mudrava')}
                         />
                         <TextControl
                             placeholder={link.platform ? link.platform.charAt(0).toUpperCase() + link.platform.slice(1) : __('Label', 'wp-coming-soon-by-mudrava')}
                             value={link.label || ''}
                             onChange={(val) => updateSocialLink(index, 'label', val)}
+                            aria-label={__('Social link label', 'wp-coming-soon-by-mudrava')}
                         />
                         <Button
                             icon="trash"

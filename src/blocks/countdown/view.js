@@ -6,106 +6,94 @@
  * timer. Dispatches a custom 'mudrava-countdown-expired' event when
  * the countdown reaches zero.
  *
+ * Security note: the expired message is inserted via textContent (never
+ * innerHTML), so a malicious block attribute cannot inject HTML/JS.
+ *
  * @package Mudrava\ComingSoon
- * @since   1.0.0
+ * @since 1.0.0
  */
 
-(function () {
-    'use strict';
+import { getTimeRemaining, padZero } from '../../shared/countdown-utils';
 
-    /**
-     * Pad a number with a leading zero.
-     *
-     * @param {number} n
-     * @return {string}
-     */
-    function padZero(n) {
-        return String(n).padStart(2, '0');
+/**
+ * Initialize a single countdown block element.
+ *
+ * @param {HTMLElement} el Block root element.
+ */
+function initCountdown(el) {
+    var targetDate = el.getAttribute('data-target-date');
+
+    if (!targetDate) {
+        return;
     }
 
+    var expiredMessage = el.getAttribute('data-expired-message') || 'We have launched!';
+    var units = el.querySelectorAll('.wp-block-mudrava-countdown__unit');
+
     /**
-     * Calculate remaining time.
-     *
-     * @param {string} targetDate ISO date string.
-     * @return {object|null}
+     * Replace the countdown markup with the expired message using safe DOM
+     * APIs (textContent) — no HTML parsing of the attribute value.
      */
-    function getTimeRemaining(targetDate) {
-        var total = new Date(targetDate).getTime() - Date.now();
+    function showExpired() {
+        var p = document.createElement('p');
+        p.className = 'wp-block-mudrava-countdown__expired';
+        p.textContent = expiredMessage;
 
-        if (total <= 0) return null;
-
-        return {
-            days: Math.floor(total / (1000 * 60 * 60 * 24)),
-            hours: Math.floor((total / (1000 * 60 * 60)) % 24),
-            minutes: Math.floor((total / (1000 * 60)) % 60),
-            seconds: Math.floor((total / 1000) % 60),
-        };
+        while (el.firstChild) {
+            el.removeChild(el.firstChild);
+        }
+        el.appendChild(p);
     }
 
-    /**
-     * Initialize a single countdown block element.
-     *
-     * @param {HTMLElement} el Block root element.
-     */
-    function initCountdown(el) {
-        var targetDate = el.getAttribute('data-target-date');
+    function tick() {
+        var remaining = getTimeRemaining(targetDate);
 
-        if (!targetDate) return;
+        if (!remaining) {
+            /* Countdown expired (or target invalid/missing). */
+            showExpired();
 
-        var expiredMessage = el.getAttribute('data-expired-message') || 'We have launched!';
-        var units = el.querySelectorAll('.wp-block-mudrava-countdown__unit');
+            el.dispatchEvent(new CustomEvent('mudrava-countdown-expired', {
+                bubbles: true,
+                detail: { targetDate: targetDate },
+            }));
 
-        function tick() {
-            var remaining = getTimeRemaining(targetDate);
+            return false;
+        }
 
-            if (!remaining) {
-                /* Countdown expired. */
-                el.innerHTML = '<p class="wp-block-mudrava-countdown__expired">' +
-                    expiredMessage + '</p>';
+        units.forEach(function (unit) {
+            var type = unit.getAttribute('data-unit');
+            var numberEl = unit.querySelector('.wp-block-mudrava-countdown__number');
 
-                el.dispatchEvent(new CustomEvent('mudrava-countdown-expired', {
-                    bubbles: true,
-                    detail: { targetDate: targetDate },
-                }));
-
-                return false;
+            if (numberEl && remaining[type] !== undefined) {
+                numberEl.textContent = padZero(remaining[type]);
             }
-
-            units.forEach(function (unit) {
-                var type = unit.getAttribute('data-unit');
-                var numberEl = unit.querySelector('.wp-block-mudrava-countdown__number');
-
-                if (numberEl && remaining[type] !== undefined) {
-                    numberEl.textContent = padZero(remaining[type]);
-                }
-            });
-
-            return true;
-        }
-
-        /* Initial tick. */
-        if (tick()) {
-            var timer = setInterval(function () {
-                if (!tick()) {
-                    clearInterval(timer);
-                }
-            }, 1000);
-        }
-    }
-
-    /* Initialize all countdown blocks on the page. */
-    function init() {
-        var blocks = document.querySelectorAll('.wp-block-mudrava-countdown');
-
-        blocks.forEach(function (block) {
-            initCountdown(block);
         });
+
+        return true;
     }
 
-    /* Run when DOM is ready. */
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', init);
-    } else {
-        init();
+    /* Initial tick. */
+    if (tick()) {
+        var timer = setInterval(function () {
+            if (!tick()) {
+                clearInterval(timer);
+            }
+        }, 1000);
     }
-})();
+}
+
+/* Initialize all countdown blocks on the page. */
+function init() {
+    var blocks = document.querySelectorAll('.wp-block-mudrava-countdown');
+
+    blocks.forEach(function (block) {
+        initCountdown(block);
+    });
+}
+
+/* Run when DOM is ready. */
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+} else {
+    init();
+}
