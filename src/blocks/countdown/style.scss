@@ -17,13 +17,17 @@
     /* Grid wrapper (standard layout with __grid div). */
     &__grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+        grid-template-columns: repeat(4, minmax(0, 1fr));
         gap: 1.5rem;
         max-width: 600px;
         margin: 0 auto;
 
-        @media (max-width: 480px) {
-            grid-template-columns: repeat(2, 1fr);
+        /* Two-by-two on phones. Fixed 4 (or 2) columns avoid the broken
+         * three-across wrap auto-fit produced between ~480 and ~540px, where
+         * four units no longer fit one row but the old 480px breakpoint had
+         * not yet switched to two columns. */
+        @media (max-width: 560px) {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 1rem;
         }
     }
@@ -35,13 +39,13 @@
      */
     &:not(:has(.wp-block-mudrava-countdown__grid)) {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+        grid-template-columns: repeat(4, minmax(0, 1fr));
         gap: 1.5rem;
         max-width: 600px;
         margin: 0 auto;
 
-        @media (max-width: 480px) {
-            grid-template-columns: repeat(2, 1fr);
+        @media (max-width: 560px) {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 1rem;
         }
     }
