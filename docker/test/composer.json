@@ -1,0 +1,18 @@
+{
+    "name": "mudrava/coming-soon-tests",
+    "description": "PHPUnit test dependencies for the Coming Soon plugin (run inside Docker).",
+    "type": "project",
+    "require": {},
+    "require-dev": {
+        "phpunit/phpunit": "^9.6",
+        "yoast/phpunit-polyfills": "^2.0",
+        "mikey179/vfsstream": "^1.6"
+    },
+    "config": {
+        "allow-plugins": {
+            "composer/installers": true
+        }
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
