@@ -51,6 +51,9 @@ All notable changes to this project will be documented in this file.
   see the plugin.
 - Coming Soon page content is rendered with the global `$post` bound, so
   shortcodes/filters that rely on `get_the_ID()` work.
+- Countdown units no longer wrap into a broken three-across row on narrow
+  viewports; the grid is a fixed four columns that switches to two columns
+  below 560px.
 
 ### Added
 - Auto-contrast text color: a readable foreground is chosen from the
@@ -67,6 +70,7 @@ All notable changes to this project will be documented in this file.
 - `ensure_page_exists()` is skipped on frontend requests while the mode is
   disabled (avoids a per-request post lookup).
 - Plugin version unified across header, constant, package.json, and block.json.
+- Author and credit links now point to `https://mudrava.com/em/`.
 
 ## [1.0.0] - 2026-02-08
 
